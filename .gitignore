@@ -1,0 +1,30 @@
+# Runtime state and credentials
+.caseflow/
+tmp/
+release/
+
+# Local/generated copies not published to GitHub
+02_РОЗПАКОВАНО/
+outputs/
+output/
+examples/
+03_РЕЄСТР/BACKUP/
+03_РЕЄСТР/exports/
+/Інструкція_користувача_підсистеми_Електронний_кабінет.pdf
+/Інструкція_користувача_підсистеми_Електронний_суд.pdf
+
+# Local caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+
+# Editor/OS files
+~$*
+.DS_Store
+Thumbs.db
+
+# Generated transient logs and locks
+*.log
+*.pid
+*.tmp

@@ -1,0 +1,14 @@
+{
+  "case": "754/3701/24",
+  "purpose": "Канонічний порядок виникнення та опрацювання проваджень; не замінює хронологічне сортування подій за датою і часом.",
+  "proceedings": [
+    {"order": 1, "folder": "2_754_207_25", "proceeding": "2/754/207/25", "status": "completed"},
+    {"order": 2, "folder": "22-ц_824_9360_2025", "proceeding": "22-ц/824/9360/2025", "status": "completed"},
+    {"order": 3, "folder": "6_754_253_25", "proceeding": "6/754/253/25", "status": "completed"},
+    {"order": 4, "folder": "22-ц_824_4576_2026", "proceeding": "22-ц/824/4576/2026", "status": "completed"},
+    {"order": 5, "folder": "6_754_166_26", "proceeding": "6/754/166/26", "status": "completed"},
+    {"order": 6, "folder": "6_754_150_26", "proceeding": "6/754/150/26", "status": "completed"},
+    {"order": 7, "folder": "2-во_754_141_26", "proceeding": "2-во/754/141/26", "status": "completed"},
+    {"order": 8, "folder": "22-ц_824_9925_2026", "proceeding": "22-ц/824/9925/2026", "status": "completed"}
+  ]
+}
