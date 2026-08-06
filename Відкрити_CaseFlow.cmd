@@ -1,3 +1,2 @@
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start_caseflow.ps1"
-
+"%~dp0CaseFlow.exe" --root "%~dp0" --port 8768

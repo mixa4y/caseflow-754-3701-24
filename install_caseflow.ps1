@@ -5,16 +5,64 @@ param(
     [string]$CaseNumber = "",
     [int]$Port = 8768,
     [string]$SevenZipPath = "",
+    [switch]$AllowDowngrade,
+    [switch]$NoRollback,
     [switch]$Start
 )
 
 $ErrorActionPreference = "Stop"
-$caseflowVersion = "1.3.0"
 $sourceRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 if (-not (Test-Path -LiteralPath $TargetPath)) {
     New-Item -ItemType Directory -Path $TargetPath -Force | Out-Null
 }
 $targetRoot = (Resolve-Path -LiteralPath $TargetPath).Path
+
+$sourceApp = Join-Path $sourceRoot "caseflow"
+if (-not (Test-Path -LiteralPath (Join-Path $sourceApp "server.py") -PathType Leaf)) {
+    $installedApp = Join-Path $sourceRoot ".caseflow\app"
+    if (Test-Path -LiteralPath (Join-Path $installedApp "server.py") -PathType Leaf) {
+        $sourceApp = $installedApp
+    } else {
+        throw "Не знайдено пакет CaseFlow: $sourceApp"
+    }
+}
+$versionManifestPath = Join-Path $sourceApp "version.json"
+if (-not (Test-Path -LiteralPath $versionManifestPath -PathType Leaf)) {
+    throw "Пакет не містить caseflow/version.json. Збірку скасовано."
+}
+$versionManifest = Get-Content -LiteralPath $versionManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]$versionManifest.product -ne "CaseFlow" -or [string]::IsNullOrWhiteSpace([string]$versionManifest.version)) {
+    throw "Некоректний маніфест версії CaseFlow."
+}
+$caseflowVersion = [string]$versionManifest.version
+try { $packageVersion = [version]$caseflowVersion } catch { throw "Некоректна версія пакета: $caseflowVersion" }
+
+$configPath = Join-Path $targetRoot ".caseflow\config.json"
+$installPath = Join-Path $targetRoot ".caseflow\install.json"
+$existingConfig = $null
+$existingInstall = $null
+if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    try { $existingConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+}
+if (Test-Path -LiteralPath $installPath -PathType Leaf) {
+    try { $existingInstall = Get-Content -LiteralPath $installPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+}
+$previousVersion = if ($existingInstall -and $existingInstall.version) { [string]$existingInstall.version } else { $null }
+$installMode = "install"
+if ($previousVersion) {
+    try { $installedVersion = [version]$previousVersion } catch { $installedVersion = [version]"0.0.0" }
+    if ($installedVersion -gt $packageVersion -and -not $AllowDowngrade) {
+        throw "Встановлена новіша версія $previousVersion. Пониження до $caseflowVersion заблоковано; використайте -AllowDowngrade свідомо."
+    }
+    $installMode = if ($installedVersion -eq $packageVersion) { "repair" } elseif ($installedVersion -lt $packageVersion) { "update" } else { "downgrade" }
+}
+
+if ([string]::IsNullOrWhiteSpace($CaseNumber)) {
+    $CaseNumber = if ($existingConfig -and $existingConfig.case_number) { [string]$existingConfig.case_number } else { Split-Path -Leaf $targetRoot }
+}
+if (-not $PSBoundParameters.ContainsKey("Port") -and $existingConfig -and $existingConfig.port) {
+    $Port = [int]$existingConfig.port
+}
 
 function Copy-CaseFlowFile {
     param([string]$Source, [string]$Destination)
@@ -26,9 +74,129 @@ function Copy-CaseFlowFile {
     Copy-Item -LiteralPath $sourceFull -Destination $destinationFull -Force
 }
 
-if ([string]::IsNullOrWhiteSpace($CaseNumber)) {
-    $CaseNumber = Split-Path -Leaf $targetRoot
+function Test-ReleasePackage {
+    $releasePath = Join-Path $sourceRoot "release-manifest.json"
+    if (-not (Test-Path -LiteralPath $releasePath -PathType Leaf)) { return }
+    $release = Get-Content -LiteralPath $releasePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([string]$release.product -ne "CaseFlow" -or [string]$release.version -ne $caseflowVersion) {
+        throw "Маніфест релізу не відповідає пакету CaseFlow $caseflowVersion."
+    }
+    $sourcePrefix = $sourceRoot + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($file in @($release.files)) {
+        $relative = ([string]$file.path).Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+        $candidate = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot $relative))
+        if (-not $candidate.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Небезпечний шлях у маніфесті: $relative"
+        }
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "У пакеті немає файла: $relative"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
+        if ($actualHash -ne [string]$file.sha256) {
+            throw "Пакет пошкоджено або змінено: $relative"
+        }
+    }
 }
+
+function Stop-CaseFlowRuntime {
+    if (-not $existingInstall -and -not $existingConfig) { return }
+    $runtimePort = if ($existingConfig -and $existingConfig.port) { [int]$existingConfig.port } else { $Port }
+    $status = $null
+    $runtimeConfirmed = $false
+    try { $status = Invoke-RestMethod -Uri "http://127.0.0.1:$runtimePort/api/status" -TimeoutSec 1 } catch {}
+    if ($status) {
+        $reportedRoot = [System.IO.Path]::GetFullPath([string]$status.root)
+        if (-not [string]::Equals($reportedRoot, $targetRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Порт $runtimePort належить іншій справі ($reportedRoot); оновлення скасовано."
+        }
+        if ($status.activeJob) {
+            throw "Зараз виконується $($status.activeJob.kind). Дочекайтеся завершення перед оновленням."
+        }
+        $runtimeConfirmed = $true
+        $listener = Get-NetTCPConnection -LocalPort $runtimePort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($listener) {
+            $runtimeProcess = Get-Process -Id ([int]$listener.OwningProcess) -ErrorAction SilentlyContinue
+            if (-not $runtimeProcess -or ($runtimeProcess.ProcessName -ne "CaseFlow" -and $runtimeProcess.ProcessName -notlike "python*")) {
+                throw "Не вдалося безпечно підтвердити процес CaseFlow на порту $runtimePort."
+            }
+            Stop-Process -Id $runtimeProcess.Id
+            try { Wait-Process -Id $runtimeProcess.Id -Timeout 10 -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+    if ($runtimeConfirmed) {
+        $installedExePath = [System.IO.Path]::GetFullPath((Join-Path $targetRoot "CaseFlow.exe"))
+        $frozenProcesses = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and [string]::Equals([System.IO.Path]::GetFullPath([string]$_.ExecutablePath), $installedExePath, [System.StringComparison]::OrdinalIgnoreCase)
+        }
+        foreach ($frozenProcess in @($frozenProcesses)) {
+            $remaining = Get-Process -Id ([int]$frozenProcess.ProcessId) -ErrorAction SilentlyContinue
+            if ($remaining) { Stop-Process -Id $remaining.Id -Force }
+        }
+    }
+    $pidPath = Join-Path $targetRoot ".caseflow\server.pid"
+    if (Test-Path -LiteralPath $pidPath -PathType Leaf) {
+        $savedPid = 0
+        if ([int]::TryParse((Get-Content -LiteralPath $pidPath -Raw), [ref]$savedPid)) {
+            $savedProcess = Get-Process -Id $savedPid -ErrorAction SilentlyContinue
+            if ($savedProcess) {
+                $commandLine = $null
+                try { $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $savedPid" -ErrorAction Stop).CommandLine } catch {}
+                if ($commandLine -and $commandLine -like "*$targetRoot*" -and ($commandLine -like "*CaseFlow.exe*" -or $commandLine -like "*server.py*")) {
+                    Stop-Process -Id $savedPid
+                }
+            }
+        }
+        Remove-Item -LiteralPath $pidPath -Force
+    }
+}
+
+function New-RollbackSnapshot {
+    if (-not $previousVersion -or $NoRollback) { return $null }
+    $rollbackRoot = Join-Path $targetRoot ".caseflow\rollback"
+    if ($installMode -eq "repair" -and (Test-Path -LiteralPath (Join-Path $rollbackRoot "rollback.json") -PathType Leaf)) {
+        return $rollbackRoot
+    }
+    if (Test-Path -LiteralPath $rollbackRoot) {
+        $expectedRollback = [System.IO.Path]::GetFullPath((Join-Path $targetRoot ".caseflow\rollback"))
+        $resolvedRollback = (Resolve-Path -LiteralPath $rollbackRoot).Path
+        if (-not [string]::Equals($expectedRollback, $resolvedRollback, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Некоректна папка відкату: $resolvedRollback"
+        }
+        Remove-Item -LiteralPath $resolvedRollback -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $rollbackRoot -Force | Out-Null
+    $backupPaths = @(
+        "CaseFlow.exe", ".caseflow\app", ".caseflow\install.json",
+        "scripts\caseflow_process.py", "scripts\anomaly_detector.py",
+        "start_caseflow.ps1", "stop_caseflow.ps1", "install_caseflow.ps1",
+        "install_caseflow_wizard.ps1", "update_caseflow.ps1", "rollback_caseflow.ps1",
+        "uninstall_caseflow.ps1", "CASEFLOW_README.md", "legal-case-mind-map.html",
+        "Встановити_CaseFlow.cmd", "Відкрити_CaseFlow.cmd", "Відкрити_Доказову_Мапу.cmd", "Оновити_CaseFlow.cmd"
+    )
+    $backedUp = @()
+    foreach ($relative in $backupPaths) {
+        $source = Join-Path $targetRoot $relative
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        $destination = Join-Path $rollbackRoot $relative
+        $destinationParent = Split-Path -Parent $destination
+        New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force
+        $backedUp += $relative
+    }
+    $metadata = [ordered]@{
+        created_at = (Get-Date).ToString("o")
+        from_version = $previousVersion
+        to_version = $caseflowVersion
+        files = $backedUp
+        managed_paths = $backupPaths
+    }
+    $metadata | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $rollbackRoot "rollback.json") -Encoding UTF8
+    return $rollbackRoot
+}
+
+Test-ReleasePackage
+Stop-CaseFlowRuntime
+$rollbackSnapshot = New-RollbackSnapshot
 
 $folders = @(
     "00_INBOX",
@@ -51,18 +219,10 @@ foreach ($relative in $folders) {
     New-Item -ItemType Directory -Path (Join-Path $targetRoot $relative) -Force | Out-Null
 }
 
-$sourceApp = Join-Path $sourceRoot "caseflow"
-if (-not (Test-Path -LiteralPath (Join-Path $sourceApp "server.py"))) {
-    $installedApp = Join-Path $sourceRoot ".caseflow\app"
-    if (Test-Path -LiteralPath (Join-Path $installedApp "server.py")) {
-        $sourceApp = $installedApp
-    } else {
-        throw "Не знайдено пакет CaseFlow: $sourceApp"
-    }
-}
 Copy-CaseFlowFile (Join-Path $sourceApp "server.py") (Join-Path $targetRoot ".caseflow\app\server.py")
 Copy-CaseFlowFile (Join-Path $sourceApp "caseflow_process.py") (Join-Path $targetRoot ".caseflow\app\caseflow_process.py")
 Copy-CaseFlowFile (Join-Path $sourceApp "anomaly_detector.py") (Join-Path $targetRoot ".caseflow\app\anomaly_detector.py")
+Copy-CaseFlowFile (Join-Path $sourceApp "version.json") (Join-Path $targetRoot ".caseflow\app\version.json")
 $sourceStatic = [System.IO.Path]::GetFullPath((Join-Path $sourceApp "static"))
 $targetStatic = [System.IO.Path]::GetFullPath((Join-Path $targetRoot ".caseflow\app\static"))
 if (-not [string]::Equals($sourceStatic, $targetStatic, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -138,21 +298,26 @@ if ($pythonPath) {
     }
 }
 
-$configPath = Join-Path $targetRoot ".caseflow\config.json"
-$existingConfig = $null
-if (Test-Path -LiteralPath $configPath) {
-    try { $existingConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+$config = [ordered]@{}
+if ($existingConfig) {
+    foreach ($property in $existingConfig.PSObject.Properties) { $config[$property.Name] = $property.Value }
 }
-$googleClientId = if ($existingConfig -and $existingConfig.google) { [string]$existingConfig.google.client_id } else { "" }
-$opacity = if ($existingConfig -and $existingConfig.ui -and $existingConfig.ui.panel_opacity) { [int]$existingConfig.ui.panel_opacity } else { 82 }
-$config = [ordered]@{
-    case_number = $CaseNumber
-    python_path = if ($pythonPath) { $pythonPath } else { "" }
-    seven_zip_path = $resolvedSevenZip
-    port = $Port
-    google = [ordered]@{ client_id = $googleClientId }
-    ui = [ordered]@{ panel_opacity = $opacity }
+$google = [ordered]@{}
+if ($existingConfig -and $existingConfig.google) {
+    foreach ($property in $existingConfig.google.PSObject.Properties) { $google[$property.Name] = $property.Value }
 }
+if (-not $google.Contains("client_id")) { $google["client_id"] = "" }
+$ui = [ordered]@{}
+if ($existingConfig -and $existingConfig.ui) {
+    foreach ($property in $existingConfig.ui.PSObject.Properties) { $ui[$property.Name] = $property.Value }
+}
+if (-not $ui.Contains("panel_opacity")) { $ui["panel_opacity"] = 82 }
+$config["case_number"] = $CaseNumber
+$config["python_path"] = if ($pythonPath) { $pythonPath } elseif ($existingConfig -and $existingConfig.python_path) { [string]$existingConfig.python_path } else { "" }
+$config["seven_zip_path"] = $resolvedSevenZip
+$config["port"] = $Port
+$config["google"] = $google
+$config["ui"] = $ui
 $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $configPath -Encoding UTF8
 
 $existingWorkbook = Get-ChildItem -LiteralPath (Join-Path $targetRoot "03_РЕЄСТР") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -171,15 +336,16 @@ $registerCandidates = @()
 $registerCandidates += Get-ChildItem -LiteralPath (Join-Path $targetRoot "03_РЕЄСТР\exports") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue
 $registerCandidates += Get-ChildItem -LiteralPath (Join-Path $targetRoot "03_РЕЄСТР") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue
 $latestRegister = $registerCandidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($latestRegister) {
-    Set-Content -LiteralPath (Join-Path $targetRoot "03_РЕЄСТР\ОСТАННІЙ_РЕЄСТР.txt") -Value $latestRegister.FullName -Encoding UTF8
+$registerPointer = Join-Path $targetRoot "03_РЕЄСТР\ОСТАННІЙ_РЕЄСТР.txt"
+if ($latestRegister -and -not (Test-Path -LiteralPath $registerPointer -PathType Leaf)) {
+    Set-Content -LiteralPath $registerPointer -Value $latestRegister.FullName -Encoding UTF8
 }
 
 $startScriptSource = Join-Path $sourceRoot "start_caseflow.ps1"
 $stopScriptSource = Join-Path $sourceRoot "stop_caseflow.ps1"
 Copy-CaseFlowFile $startScriptSource (Join-Path $targetRoot "start_caseflow.ps1")
 Copy-CaseFlowFile $stopScriptSource (Join-Path $targetRoot "stop_caseflow.ps1")
-foreach ($name in @("install_caseflow.ps1", "install_caseflow_wizard.ps1", "uninstall_caseflow.ps1", "CASEFLOW_README.md", "Встановити_CaseFlow.cmd")) {
+foreach ($name in @("install_caseflow.ps1", "install_caseflow_wizard.ps1", "update_caseflow.ps1", "rollback_caseflow.ps1", "uninstall_caseflow.ps1", "CASEFLOW_README.md", "Встановити_CaseFlow.cmd", "Оновити_CaseFlow.cmd")) {
     $source = Join-Path $sourceRoot $name
     if (Test-Path -LiteralPath $source) {
         Copy-CaseFlowFile $source (Join-Path $targetRoot $name)
@@ -204,6 +370,8 @@ $mapCmdContent = if ($useExecutable) {
     "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0start_caseflow.ps1`" -OpenMap`r`n"
 }
 Set-Content -LiteralPath (Join-Path $targetRoot "Відкрити_Доказову_Мапу.cmd") -Value $mapCmdContent -Encoding ASCII
+$updateCmdContent = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0update_caseflow.ps1`" -TargetPath `"%~dp0`"`r`n"
+Set-Content -LiteralPath (Join-Path $targetRoot "Оновити_CaseFlow.cmd") -Value $updateCmdContent -Encoding ASCII
 
 if (-not $useExecutable) {
     & $pythonPath -m py_compile (Join-Path $targetRoot ".caseflow\app\server.py") (Join-Path $targetRoot "scripts\caseflow_process.py") (Join-Path $targetRoot "scripts\anomaly_detector.py")
@@ -213,8 +381,13 @@ if (-not $useExecutable) {
 }
 
 $installReport = [ordered]@{
-    installed_at = (Get-Date).ToString("o")
+    installed_at = if ($existingInstall -and $existingInstall.installed_at) { [string]$existingInstall.installed_at } else { (Get-Date).ToString("o") }
+    updated_at = (Get-Date).ToString("o")
+    install_mode = $installMode
+    previous_version = $previousVersion
     version = $caseflowVersion
+    data_schema = $versionManifest.data_schema
+    channel = $versionManifest.channel
     target = $targetRoot
     case_number = $CaseNumber
     port = $Port
@@ -224,11 +397,31 @@ $installReport = [ordered]@{
     openpyxl = $dependencyInfo.openpyxl
     pypdf = $dependencyInfo.pypdf
     executable = if ($useExecutable) { $installedExecutable } else { $null }
+    executable_sha256 = if ($useExecutable) { (Get-FileHash -LiteralPath $installedExecutable -Algorithm SHA256).Hash } else { $null }
+    rollback = $rollbackSnapshot
+    preserved_paths = @($versionManifest.preserved_paths)
     structure = $folders
 }
 $installReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetRoot ".caseflow\install.json") -Encoding UTF8
 
-Write-Host "CaseFlow $caseflowVersion встановлено: $targetRoot" -ForegroundColor Green
+$historyPath = Join-Path $targetRoot ".caseflow\update-history.json"
+$history = @()
+if (Test-Path -LiteralPath $historyPath -PathType Leaf) {
+    try { $history = @(Get-Content -LiteralPath $historyPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { $history = @() }
+}
+$history += [ordered]@{
+    timestamp = (Get-Date).ToString("o")
+    mode = $installMode
+    from_version = $previousVersion
+    to_version = $caseflowVersion
+    rollback = $rollbackSnapshot
+}
+if ($history.Count -gt 50) { $history = @($history | Select-Object -Last 50) }
+$history | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $historyPath -Encoding UTF8
+
+$resultVerb = switch ($installMode) { "update" { "оновлено" } "repair" { "відновлено" } "downgrade" { "понижено" } default { "встановлено" } }
+Write-Host "CaseFlow $caseflowVersion $resultVerb`: $targetRoot" -ForegroundColor Green
+if ($previousVersion) { Write-Host "Попередня версія: $previousVersion; режим: $installMode" }
 Write-Host "Запуск: $(Join-Path $targetRoot 'Відкрити_CaseFlow.cmd')"
 if ($Start) {
     if ($useExecutable) {

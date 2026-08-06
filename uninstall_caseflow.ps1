@@ -33,7 +33,11 @@ $expectedApp = [System.IO.Path]::GetFullPath($appPath)
 if ($resolvedApp -and [string]::Equals($resolvedApp, $expectedApp, [System.StringComparison]::OrdinalIgnoreCase)) {
     Remove-Item -LiteralPath $resolvedApp -Recurse -Force
 }
-foreach ($relative in @("scripts\caseflow_process.py", "scripts\anomaly_detector.py", "Відкрити_CaseFlow.cmd")) {
+foreach ($relative in @(
+    "CaseFlow.exe", "scripts\caseflow_process.py", "scripts\anomaly_detector.py",
+    "Відкрити_CaseFlow.cmd", "Відкрити_Доказову_Мапу.cmd", "Оновити_CaseFlow.cmd",
+    "start_caseflow.ps1", "stop_caseflow.ps1", "update_caseflow.ps1", "rollback_caseflow.ps1"
+)) {
     $target = Join-Path $caseRoot $relative
     if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 }

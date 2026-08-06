@@ -13,13 +13,17 @@ if (-not (Test-Path -LiteralPath $configPath)) {
 }
 $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($Port -le 0) { $Port = [int]$config.port }
+$executablePath = Join-Path $caseRoot "CaseFlow.exe"
+$useExecutable = Test-Path -LiteralPath $executablePath -PathType Leaf
 $pythonPath = [string]$config.python_path
-if (-not (Test-Path -LiteralPath $pythonPath)) {
-    throw "Python не знайдено за збереженим шляхом: $pythonPath"
-}
 $serverScript = Join-Path $caseRoot ".caseflow\app\server.py"
-if (-not (Test-Path -LiteralPath $serverScript)) {
-    throw "Не знайдено сервер CaseFlow: $serverScript"
+if (-not $useExecutable) {
+    if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
+        throw "Не знайдено CaseFlow.exe або Python за збереженим шляхом: $pythonPath"
+    }
+    if (-not (Test-Path -LiteralPath $serverScript -PathType Leaf)) {
+        throw "Не знайдено сервер CaseFlow: $serverScript"
+    }
 }
 
 $url = if ($OpenMap) { "http://127.0.0.1:$Port/legal-case-map.html" } else { "http://127.0.0.1:$Port/" }
@@ -39,14 +43,18 @@ try {
 if (-not $alreadyRunning) {
     $startupLog = Join-Path $caseRoot ".caseflow\logs\startup.log"
     $errorLog = Join-Path $caseRoot ".caseflow\logs\startup-error.log"
-    $arguments = @("`"$serverScript`"", "--root", "`"$caseRoot`"", "--host", "127.0.0.1", "--port", [string]$Port)
+    $arguments = if ($useExecutable) {
+        @("--root", "`"$caseRoot`"", "--host", "127.0.0.1", "--port", [string]$Port, "--no-open")
+    } else {
+        @("`"$serverScript`"", "--root", "`"$caseRoot`"", "--host", "127.0.0.1", "--port", [string]$Port)
+    }
     # Some managed shells inject both Path and PATH. Windows PowerShell's
     # Start-Process rejects that duplicate environment key, so normalize it.
     $processPath = [Environment]::GetEnvironmentVariable("Path", "Process")
     [Environment]::SetEnvironmentVariable("PATH", $null, "Process")
     [Environment]::SetEnvironmentVariable("Path", $processPath, "Process")
-    $process = Start-Process -FilePath $pythonPath -ArgumentList $arguments -WorkingDirectory $caseRoot -WindowStyle Hidden -RedirectStandardOutput $startupLog -RedirectStandardError $errorLog -PassThru
-    Set-Content -LiteralPath (Join-Path $caseRoot ".caseflow\server.pid") -Value $process.Id -Encoding ASCII
+    $runtimePath = if ($useExecutable) { $executablePath } else { $pythonPath }
+    $process = Start-Process -FilePath $runtimePath -ArgumentList $arguments -WorkingDirectory $caseRoot -WindowStyle Hidden -RedirectStandardOutput $startupLog -RedirectStandardError $errorLog -PassThru
     $ready = $false
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         Start-Sleep -Milliseconds 200
@@ -59,12 +67,15 @@ if (-not $alreadyRunning) {
             $ready = $true
             break
         } catch {}
-        if ($process.HasExited) { break }
+        if (-not $useExecutable -and $process.HasExited) { break }
     }
     if (-not $ready) {
         $tail = if (Test-Path -LiteralPath $errorLog) { (Get-Content -LiteralPath $errorLog -Tail 12 -ErrorAction SilentlyContinue) -join "`n" } else { "" }
         throw "Сервер CaseFlow не запустився на порту $Port. Перевірте .caseflow\logs\startup-error.log.`n$tail"
     }
+    $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    $serverPid = if ($listener) { [int]$listener.OwningProcess } else { [int]$process.Id }
+    Set-Content -LiteralPath (Join-Path $caseRoot ".caseflow\server.pid") -Value $serverPid -Encoding ASCII
 }
 Write-Host "CaseFlow: $url" -ForegroundColor Cyan
 if (-not $NoBrowser) {

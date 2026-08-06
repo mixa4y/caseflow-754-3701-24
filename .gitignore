@@ -1,5 +1,7 @@
 # Runtime state and credentials
 .caseflow/
+/CaseFlow.exe
+/dist/CaseFlow-Setup-v*.zip
 tmp/
 release/
 

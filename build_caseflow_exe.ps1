@@ -6,6 +6,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 $sourceRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+$versionManifestPath = Join-Path $sourceRoot "caseflow\version.json"
+if (-not (Test-Path -LiteralPath $versionManifestPath -PathType Leaf)) {
+    throw "Не знайдено caseflow/version.json."
+}
+$versionManifest = Get-Content -LiteralPath $versionManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$caseflowVersion = [string]$versionManifest.version
+try { [void][version]$caseflowVersion } catch { throw "Некоректна версія CaseFlow: $caseflowVersion" }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $sourceRoot "dist"
 }
@@ -45,6 +52,7 @@ $arguments = @(
     "--specpath", $workRoot,
     "--paths", (Join-Path $sourceRoot "caseflow"),
     "--add-data", "$(Join-Path $sourceRoot 'caseflow\static');static",
+    "--add-data", "$(Join-Path $sourceRoot 'caseflow\version.json');.",
     (Join-Path $sourceRoot "caseflow\server.py")
 )
 
@@ -59,5 +67,5 @@ if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
 }
 
 $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
-Write-Host "CaseFlow.exe створено: $exePath" -ForegroundColor Green
+Write-Host "CaseFlow $caseflowVersion EXE створено: $exePath" -ForegroundColor Green
 Write-Host "SHA-256: $hash"

@@ -1,9 +1,18 @@
+import json
 import unittest
+from pathlib import Path
 
-from caseflow.server import safe_segment
+from caseflow.server import CASEFLOW_VERSION, safe_segment
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class SafeSegmentTests(unittest.TestCase):
+    def test_server_version_comes_from_manifest(self) -> None:
+        manifest = json.loads((ROOT / "caseflow" / "version.json").read_text(encoding="utf-8"))
+        self.assertEqual(CASEFLOW_VERSION, manifest["version"])
+
     def test_default_fallback_is_available(self) -> None:
         self.assertEqual(safe_segment(""), "БЕЗ_НАЗВИ")
 

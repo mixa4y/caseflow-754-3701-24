@@ -6,8 +6,13 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+$versionPath = Join-Path $PSScriptRoot "caseflow\version.json"
+$packageVersion = if (Test-Path -LiteralPath $versionPath -PathType Leaf) {
+    [string](Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+} else { "?" }
+
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Встановлення CaseFlow + Доказова мапа"
+$form.Text = "CaseFlow $packageVersion — встановлення та оновлення"
 $form.StartPosition = "CenterScreen"
 $form.ClientSize = New-Object System.Drawing.Size(680, 510)
 $form.MinimumSize = New-Object System.Drawing.Size(696, 549)
@@ -25,10 +30,10 @@ function Add-Label([string]$text, [int]$x, [int]$y, [int]$width = 610) {
     return $label
 }
 
-$title = Add-Label "CaseFlow + Доказова мапа" 28 24
+$title = Add-Label "CaseFlow $packageVersion + Доказова мапа" 28 24
 $title.Font = New-Object System.Drawing.Font("Segoe UI Semibold", 20)
 $title.Size = New-Object System.Drawing.Size(620, 42)
-$subtitle = Add-Label "Майстер розгорне робочу програму, карту зв’язків, RAR/ZIP-конвеєр і ярлики запуску." 30 68
+$subtitle = Add-Label "Нова версія замінює лише програму; документи, Реєстр, статуси й налаштування зберігаються." 30 68
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(200, 202, 212)
 
 Add-Label "Папка справи" 30 112 | Out-Null
@@ -96,19 +101,50 @@ $close.Location = New-Object System.Drawing.Point(544, 428)
 $close.Size = New-Object System.Drawing.Size(104, 38)
 $form.Controls.Add($close)
 
+function Update-InstallMode {
+    $statePath = Join-Path $target.Text ".caseflow\install.json"
+    $installedVersion = $null
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        try { $installedVersion = [string](Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json).version } catch {}
+    }
+    if (-not $installedVersion) {
+        $install.Text = "Встановити"
+        $status.Text = "Готово до чистого встановлення CaseFlow $packageVersion."
+        return
+    }
+    try {
+        $current = [version]$installedVersion
+        $incoming = [version]$packageVersion
+        if ($current -lt $incoming) {
+            $install.Text = "Оновити"
+            $status.Text = "Буде оновлено $installedVersion → $packageVersion з можливістю відкату."
+        } elseif ($current -eq $incoming) {
+            $install.Text = "Відновити"
+            $status.Text = "CaseFlow $packageVersion вже встановлено; буде виконано repair."
+        } else {
+            $install.Text = "Заблоковано"
+            $status.Text = "Встановлена новіша версія $installedVersion; пониження не виконується."
+        }
+    } catch {
+        $install.Text = "Відновити"
+        $status.Text = "Версію чинної інсталяції не розпізнано; буде виконано repair."
+    }
+}
+
 $browse.Add_Click({
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
     $dialog.Description = "Виберіть папку справи"
     $dialog.SelectedPath = $target.Text
-    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $target.Text = $dialog.SelectedPath }
+    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $target.Text = $dialog.SelectedPath; Update-InstallMode }
 })
+$target.Add_Leave({ Update-InstallMode })
 $close.Add_Click({ $form.Close() })
 
 $install.Add_Click({
     $install.Enabled = $false
     $close.Enabled = $false
     $progress.MarqueeAnimationSpeed = 30
-    $status.Text = "Перевіряю Python і 7-Zip, копіюю обидва інтерфейси…"
+    $status.Text = "Перевіряю пакет, зупиняю CaseFlow та зберігаю копію для відкату…"
     $form.Refresh()
     try {
         $installer = Join-Path $PSScriptRoot "install_caseflow.ps1"
@@ -130,9 +166,9 @@ $install.Add_Click({
         }
         $progress.MarqueeAnimationSpeed = 0
         $progress.Value = 100
-        $status.Text = "Готово. CaseFlow і доказову мапу встановлено."
-        if ($start.Checked) { & (Join-Path $target.Text "start_caseflow.ps1") }
-        [System.Windows.Forms.MessageBox]::Show("Встановлення завершено успішно.", "CaseFlow", "OK", "Information") | Out-Null
+        $status.Text = "Гото. CaseFlow $packageVersion встановлено/оновлено; дані справи збережено."
+        if ($start.Checked) { Start-Process -FilePath (Join-Path $target.Text "Відкрити_CaseFlow.cmd") }
+        [System.Windows.Forms.MessageBox]::Show("CaseFlow $packageVersion готово. Попередню версію можна повернути через rollback_caseflow.ps1.", "CaseFlow", "OK", "Information") | Out-Null
     } catch {
         $progress.MarqueeAnimationSpeed = 0
         $progress.Value = 0
@@ -144,4 +180,5 @@ $install.Add_Click({
     }
 })
 
+Update-InstallMode
 [void]$form.ShowDialog()

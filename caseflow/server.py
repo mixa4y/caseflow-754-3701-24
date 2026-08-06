@@ -31,13 +31,26 @@ from pathlib import Path, PurePosixPath
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
+
+
+def load_app_manifest() -> dict:
+    try:
+        payload = json.loads((APP_DIR / "version.json").read_text(encoding="utf-8-sig"))
+        if payload.get("product") == "CaseFlow" and payload.get("version"):
+            return payload
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    return {"product": "CaseFlow", "version": "0.0.0", "data_schema": 1}
+
+
+APP_MANIFEST = load_app_manifest()
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024 * 1024
 GOOGLE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_DRIVE_API = "https://www.googleapis.com/drive/v3"
 GOOGLE_DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
-CASEFLOW_VERSION = "1.3.0"
+CASEFLOW_VERSION = str(APP_MANIFEST["version"])
 SUPPORTED_DOCUMENT_EXTENSIONS = {".pdf", ".html", ".htm", ".docx", ".doc", ".rtf", ".txt"}
 EVIDENCE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".p7s"}
 ANOMALY_WEIGHTS = {"critical": 100, "high": 40, "medium": 15, "low": 5, "info": 0}
@@ -790,13 +803,31 @@ def build_preflight(state: CaseFlowState) -> dict:
                 register_valid = "xl/workbook.xml" in archive.namelist()
         except (OSError, zipfile.BadZipFile):
             register_valid = False
-    add(
-        "REGISTER_BASELINE",
-        "Останній повний Реєстр",
-        20,
-        "passed" if register_valid else "blocker",
-        f"Базова книга: {register.relative_to(root) if register and root in register.parents else register}." if register_valid else "Не знайдено валідної базової книги .xlsx.",
-    )
+    if register_valid:
+        add(
+            "REGISTER_BASELINE",
+            "Останній повний Реєстр",
+            20,
+            "passed",
+            f"Базова книга: {register.relative_to(root) if register and root in register.parents else register}.",
+        )
+    elif register is None:
+        add(
+            "REGISTER_BASELINE",
+            "Останній повний Реєстр",
+            20,
+            "warning",
+            "Це чиста інсталяція: перший запуск конвеєра створить новий Реєстр .xlsx.",
+            15,
+        )
+    else:
+        add(
+            "REGISTER_BASELINE",
+            "Останній повний Реєстр",
+            20,
+            "blocker",
+            "Знайдена книга .xlsx пошкоджена або невалідна.",
+        )
 
     inbox = root / "00_INBOX"
     index_path = root / ".caseflow" / "index.json"
@@ -1391,6 +1422,8 @@ def main() -> int:
     state = CaseFlowState(root, args.host, args.port)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.state = state  # type: ignore[attr-defined]
+    pid_path = root / ".caseflow" / "server.pid"
+    pid_path.write_text(str(os.getpid()), encoding="ascii")
     url = f"http://127.0.0.1:{args.port}/"
     print(json.dumps({"ready": True, "url": url, "root": str(root)}, ensure_ascii=False), flush=True)
     if (args.open or getattr(sys, "frozen", False)) and not args.no_open:
@@ -1401,6 +1434,11 @@ def main() -> int:
         pass
     finally:
         server.server_close()
+        try:
+            if pid_path.read_text(encoding="ascii").strip() == str(os.getpid()):
+                pid_path.unlink()
+        except (FileNotFoundError, OSError):
+            pass
     return 0
 
 
