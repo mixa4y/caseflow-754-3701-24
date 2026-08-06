@@ -756,11 +756,11 @@ def run_detector(root: Path, register_path: Path) -> dict:
     return report
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Детермінований контроль нестиковок CaseFlow")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--register", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = args.root.resolve()
     register_path = find_register(root, args.register)
     report = run_detector(root, register_path)

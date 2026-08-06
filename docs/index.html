@@ -6,16 +6,19 @@
   <meta name="theme-color" content="#0b1220">
   <title>CaseFlow — справа № 754/3701/24</title>
   <style>
-    :root{color-scheme:dark;--bg:#07101d;--panel:#0d1929;--panel2:#122238;--text:#eef4ff;--muted:#9fb0c7;--line:#223854;--accent:#67b7ff;--ok:#74d99f;--warn:#ffd47a}
+    :root{color-scheme:dark;--bg:#07101d;--panel:#0d1929;--panel2:#122238;--text:#eef4ff;--muted:#9fb0c7;--line:#223854;--accent:#67b7ff;--ok:#74d99f;--warn:#ffd47a;--font-ui:"Segoe UI Variable Text","Segoe UI",Arial,sans-serif}
     *{box-sizing:border-box}
-    body{margin:0;background:linear-gradient(180deg,#07101d 0%,#0a1422 100%);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;min-height:100vh}
+    body{margin:0;background:linear-gradient(180deg,#07101d 0%,#0a1422 100%);color:var(--text);font-family:var(--font-ui);font-synthesis:none;min-height:100vh}
     header{position:sticky;top:0;z-index:10;background:rgba(7,16,29,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
     .wrap{max-width:1180px;margin:0 auto;padding:18px}
     .top{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
     h1{font-size:clamp(22px,4vw,34px);line-height:1.15;margin:0 0 8px;font-weight:800;letter-spacing:.01em}
     .sub{color:var(--muted);font-size:14px}
+    .actions{display:flex;gap:10px;flex-wrap:wrap}
     .repo{color:var(--accent);text-decoration:none;font-weight:700;border:1px solid var(--line);padding:10px 14px;border-radius:12px;background:var(--panel)}
+    .repo.map-link{color:#06111e;background:var(--accent);border-color:var(--accent)}
     .controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:16px}
+    input,select,button{font-family:inherit}
     input,select{width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:13px 14px;font-size:16px;outline:none}
     input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(103,183,255,.14)}
     main{padding:20px 0 48px}
@@ -32,7 +35,7 @@
     .empty,.error{border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:22px;color:var(--muted)}
     .error{border-color:#70404c;color:#ffd6dd}
     footer{border-top:1px solid var(--line);color:var(--muted);font-size:12px}
-    @media(max-width:650px){.controls{grid-template-columns:1fr}.wrap{padding:15px}.grid{grid-template-columns:1fr}.repo{width:100%;text-align:center}}
+    @media(max-width:650px){.controls{grid-template-columns:1fr}.wrap{padding:15px}.grid{grid-template-columns:1fr}.actions{width:100%}.repo{flex:1;text-align:center}}
   </style>
 </head>
 <body>
@@ -43,7 +46,10 @@
         <h1>CASEFLOW — СПРАВА № 754/3701/24</h1>
         <div class="sub">Єдиний каталог документів і матеріалів справи</div>
       </div>
-      <a class="repo" href="https://github.com/mixa4y/caseflow-754-3701-24" target="_blank" rel="noopener">Відкрити репозиторій</a>
+      <div class="actions">
+        <a class="repo map-link" href="map.html">Відкрити доказову мапу</a>
+        <a class="repo" href="https://github.com/mixa4y/caseflow-754-3701-24" target="_blank" rel="noopener">Відкрити репозиторій</a>
+      </div>
     </div>
     <div class="controls">
       <input id="search" type="search" placeholder="Пошук за назвою або шляхом документа…" autocomplete="off">

@@ -6,6 +6,7 @@ import cgi
 import ctypes
 import hashlib
 import importlib.util
+import io
 import json
 import mimetypes
 import os
@@ -21,7 +22,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +37,7 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_DRIVE_API = "https://www.googleapis.com/drive/v3"
 GOOGLE_DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
-CASEFLOW_VERSION = "1.2.0"
+CASEFLOW_VERSION = "1.3.0"
 SUPPORTED_DOCUMENT_EXTENSIONS = {".pdf", ".html", ".htm", ".docx", ".doc", ".rtf", ".txt"}
 EVIDENCE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".p7s"}
 ANOMALY_WEIGHTS = {"critical": 100, "high": 40, "medium": 15, "low": 5, "info": 0}
@@ -69,12 +70,51 @@ def sha256_path(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
-def safe_segment(value: str, fallback: str) -> str:
+def safe_segment(value: str, fallback: str = "БЕЗ_НАЗВИ") -> str:
     value = " ".join(str(value or "").strip().split())
     for char in '<>:"/\\|?*':
         value = value.replace(char, "_")
     value = value.strip(" ._")[:120]
     return value or fallback
+
+
+def run_worker(script: Path, worker_args: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
+    """Run a pipeline worker from source or directly from a frozen EXE bundle."""
+    if not getattr(sys, "frozen", False):
+        return subprocess.run(
+            [sys.executable, str(script), *worker_args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+
+    if script.stem == "caseflow_process":
+        import caseflow_process as worker_module
+    elif script.stem == "anomaly_detector":
+        import anomaly_detector as worker_module
+    else:
+        raise ValueError(f"Невідомий вбудований worker: {script.stem}")
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    return_code = 0
+    try:
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            return_code = int(worker_module.main(worker_args) or 0)
+    except SystemExit as exc:
+        return_code = int(exc.code or 0)
+    except Exception as exc:  # noqa: BLE001
+        stderr.write(f"{type(exc).__name__}: {exc}\n")
+        return_code = 1
+    return subprocess.CompletedProcess(
+        [sys.executable, script.stem, *worker_args],
+        return_code,
+        stdout.getvalue(),
+        stderr.getvalue(),
+    )
 
 
 def unique_path(folder: Path, name: str) -> Path:
@@ -731,7 +771,7 @@ def build_preflight(state: CaseFlowState) -> dict:
 
     missing_modules = [name for name in ("openpyxl", "pypdf") if importlib.util.find_spec(name) is None]
     scripts = [state.root / "scripts" / "caseflow_process.py", state.root / "scripts" / "anomaly_detector.py"]
-    missing_scripts = [str(path.relative_to(root)) for path in scripts if not path.exists()]
+    missing_scripts = [] if getattr(sys, "frozen", False) else [str(path.relative_to(root)) for path in scripts if not path.exists()]
     runtime_status = "passed"
     runtime_detail = f"Python {sys.version_info.major}.{sys.version_info.minor}; openpyxl і pypdf доступні; скрипти на місці."
     if "openpyxl" in missing_modules or missing_scripts:
@@ -1159,8 +1199,8 @@ class Handler(BaseHTTPRequestHandler):
             script = self.state.root / "scripts" / "caseflow_process.py"
             if not script.exists():
                 script = APP_DIR / "caseflow_process.py"
-            command = [sys.executable, str(script), "--root", str(self.state.root), "--settings-json", json.dumps(settings, ensure_ascii=False)]
-            result = subprocess.run(command, cwd=self.state.root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60 * 60)
+            worker_args = ["--root", str(self.state.root), "--settings-json", json.dumps(settings, ensure_ascii=False)]
+            result = run_worker(script, worker_args, self.state.root, 60 * 60)
             if result.returncode != 0:
                 raise RuntimeError((result.stderr or result.stdout or "Помилка обробки")[-4000:])
             lines = [line for line in result.stdout.splitlines() if line.strip()]
@@ -1178,9 +1218,9 @@ class Handler(BaseHTTPRequestHandler):
         script = self.state.root / "scripts" / "anomaly_detector.py"
         if not script.exists():
             script = APP_DIR / "anomaly_detector.py"
-        if not script.exists():
+        if not script.exists() and not getattr(sys, "frozen", False):
             raise FileNotFoundError("Не знайдено scripts/anomaly_detector.py")
-        command = [sys.executable, str(script), "--root", str(self.state.root)]
+        worker_args = ["--root", str(self.state.root)]
         if register:
             register_path = Path(register)
             if not register_path.is_absolute():
@@ -1188,16 +1228,8 @@ class Handler(BaseHTTPRequestHandler):
             register_path = register_path.resolve()
             if self.state.root not in register_path.parents or register_path.suffix.lower() != ".xlsx":
                 raise ValueError("Некоректний шлях Реєстру для контролю нестиковок")
-            command.extend(["--register", str(register_path)])
-        result = subprocess.run(
-            command,
-            cwd=self.state.root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60 * 60,
-        )
+            worker_args.extend(["--register", str(register_path)])
+        result = run_worker(script, worker_args, self.state.root, 60 * 60)
         if result.returncode != 0:
             raise RuntimeError((result.stderr or result.stdout or "Помилка контролю нестиковок")[-4000:])
         report = read_json(self.state.root / "tmp" / "caseflow_anomalies" / "latest.json", None)
@@ -1318,7 +1350,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_html_message(self, title: str, message: str, success: bool) -> None:
         color = "#35d07f" if success else "#ff6b6b"
-        html = f"<!doctype html><meta charset='utf-8'><title>{title}</title><body style='font:16px system-ui;background:#0d1624;color:#f5f7fb;display:grid;place-items:center;height:100vh;margin:0'><main style='max-width:620px;padding:32px;border:1px solid #30445f;border-radius:22px;background:#17263a'><h1 style='color:{color}'>{title}</h1><p>{message}</p></main></body>".encode("utf-8")
+        html = f"<!doctype html><meta charset='utf-8'><title>{title}</title><body style='font:16px \"Segoe UI Variable Text\",\"Segoe UI\",Arial,sans-serif;background:#0d1624;color:#f5f7fb;display:grid;place-items:center;height:100vh;margin:0'><main style='max-width:620px;padding:32px;border:1px solid #30445f;border-radius:22px;background:#17263a'><h1 style='color:{color}'>{title}</h1><p>{message}</p></main></body>".encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(html)))
@@ -1339,10 +1371,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Локальна вебв’юха CaseFlow")
-    parser.add_argument("--root", type=Path, default=APP_DIR.parent)
+    executable_dir = Path(sys.executable).resolve().parent
+    frozen_root = executable_dir
+    for candidate in (executable_dir, executable_dir.parent, executable_dir.parent.parent):
+        if (candidate / "03_РЕЄСТР").exists() or (candidate / "00_INBOX").exists():
+            frozen_root = candidate
+            break
+    parser.add_argument("--root", type=Path, default=frozen_root if getattr(sys, "frozen", False) else APP_DIR.parent)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--no-open", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.host not in {"127.0.0.1", "localhost"}:
         raise ValueError("За замовчуванням CaseFlow дозволено слухати лише loopback")
@@ -1354,7 +1393,7 @@ def main() -> int:
     server.state = state  # type: ignore[attr-defined]
     url = f"http://127.0.0.1:{args.port}/"
     print(json.dumps({"ready": True, "url": url, "root": str(root)}, ensure_ascii=False), flush=True)
-    if args.open:
+    if (args.open or getattr(sys, "frozen", False)) and not args.no_open:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()

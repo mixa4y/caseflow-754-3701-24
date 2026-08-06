@@ -480,11 +480,11 @@ def sort_timeline(sheet) -> None:
             sheet.cell(row_offset, column).value = value
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Універсальний локальний конвеєр CaseFlow")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--settings-json", default="{}")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = args.root.resolve()
     settings = {
         "includeOriginals": True,

@@ -1044,7 +1044,8 @@ HTML_TEMPLATE = r'''<!doctype html>
       --legal: #315c86;
       --shadow: 0 12px 32px rgba(38, 45, 43, .08);
       --radius: 16px;
-      --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
+      --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
     }
     html[data-theme="dark"] {
       color-scheme: dark;
@@ -1071,7 +1072,7 @@ HTML_TEMPLATE = r'''<!doctype html>
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
-    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); line-height: 1.5; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-synthesis: none; line-height: 1.5; }
     html[data-theme="dark"] body {
       background-image:
         radial-gradient(circle at 8% -8%, rgba(80, 250, 123, .09), transparent 32rem),
@@ -1207,7 +1208,7 @@ HTML_TEMPLATE = r'''<!doctype html>
     .legal-card { display: grid; gap: 10px; border-left: 5px solid var(--verify); }
     .legal-card[data-classification="contradiction"] { border-left-color: var(--contradiction); }
     .legal-card[data-classification="possible_violation"] { border-left-color: var(--possible); }
-    .source-note { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: .8rem; overflow-wrap: anywhere; color: var(--muted); }
+    .source-note { font-family: var(--font-mono); font-size: .8rem; overflow-wrap: anywhere; color: var(--muted); }
     .empty { padding: 30px; text-align: center; color: var(--muted); }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     footer { margin-top: 22px; color: var(--muted); font-size: .84rem; }
@@ -1912,7 +1913,7 @@ def write_outputs(data: dict[str, Any]) -> dict[str, Path]:
     index_path = OUTPUT_DIR / "index.html"
     embedded_path = ROOT / "legal-case-mind-map.html"
     served_path = ROOT / "caseflow" / "static" / "legal-case-map.html"
-    pages_path = ROOT / "docs" / "index.html"
+    pages_path = ROOT / "docs" / "map.html"
     index_path.write_text(rendered, encoding="utf-8")
     embedded_path.write_text(rendered, encoding="utf-8")
     served_path.parent.mkdir(parents=True, exist_ok=True)

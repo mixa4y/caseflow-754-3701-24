@@ -9,7 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$caseflowVersion = "1.2.0"
+$caseflowVersion = "1.3.0"
 $sourceRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 if (-not (Test-Path -LiteralPath $TargetPath)) {
     New-Item -ItemType Directory -Path $TargetPath -Force | Out-Null
@@ -71,6 +71,13 @@ if (-not [string]::Equals($sourceStatic, $targetStatic, [System.StringComparison
 Copy-CaseFlowFile (Join-Path $sourceApp "caseflow_process.py") (Join-Path $targetRoot "scripts\caseflow_process.py")
 Copy-CaseFlowFile (Join-Path $sourceApp "anomaly_detector.py") (Join-Path $targetRoot "scripts\anomaly_detector.py")
 
+$sourceExecutable = Join-Path $sourceRoot "dist\CaseFlow.exe"
+$installedExecutable = Join-Path $targetRoot "CaseFlow.exe"
+$useExecutable = Test-Path -LiteralPath $sourceExecutable -PathType Leaf
+if ($useExecutable) {
+    Copy-CaseFlowFile $sourceExecutable $installedExecutable
+}
+
 $pythonCandidates = @()
 if (-not [string]::IsNullOrWhiteSpace($env:CASEFLOW_PYTHON)) {
     $pythonCandidates += $env:CASEFLOW_PYTHON
@@ -92,8 +99,8 @@ if ($pyCommand) {
         }
     } catch {}
 }
-$pythonPath = $pythonCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $pythonPath) {
+$pythonPath = $pythonCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $pythonPath -and -not $useExecutable) {
     throw "Не знайдено Python 3. Встановіть Python або задайте CASEFLOW_PYTHON."
 }
 
@@ -114,16 +121,21 @@ if (-not $resolvedSevenZip) {
 }
 $resolvedSevenZip = (Resolve-Path -LiteralPath $resolvedSevenZip).Path
 
-$dependencyCheck = & $pythonPath -c "import json,sys,openpyxl,pypdf; print(json.dumps({'python':sys.version.split()[0],'openpyxl':openpyxl.__version__,'pypdf':pypdf.__version__}))" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    throw "У вибраному Python немає openpyxl або pypdf. Встановіть залежності або задайте CASEFLOW_PYTHON на сумісне середовище."
-}
-$dependencyInfo = $dependencyCheck | ConvertFrom-Json
-$versionParts = ([string]$dependencyInfo.python).Split('.')
-$pythonMajor = [int]$versionParts[0]
-$pythonMinor = [int]$versionParts[1]
-if ($pythonMajor -ne 3 -or $pythonMinor -lt 10 -or $pythonMinor -gt 13) {
-    throw "Потрібен Python 3.10–3.13; знайдено $($dependencyInfo.python)."
+$dependencyInfo = [pscustomobject]@{ python = $null; openpyxl = $null; pypdf = $null }
+if ($pythonPath) {
+    $dependencyCheck = & $pythonPath -c "import json,sys,openpyxl,pypdf; print(json.dumps({'python':sys.version.split()[0],'openpyxl':openpyxl.__version__,'pypdf':pypdf.__version__}))" 2>$null
+    if ($LASTEXITCODE -ne 0 -and -not $useExecutable) {
+        throw "У вибраному Python немає openpyxl або pypdf. Встановіть залежності або задайте CASEFLOW_PYTHON на сумісне середовище."
+    }
+    if ($LASTEXITCODE -eq 0) {
+        $dependencyInfo = $dependencyCheck | ConvertFrom-Json
+        $versionParts = ([string]$dependencyInfo.python).Split('.')
+        $pythonMajor = [int]$versionParts[0]
+        $pythonMinor = [int]$versionParts[1]
+        if (($pythonMajor -ne 3 -or $pythonMinor -lt 10 -or $pythonMinor -gt 13) -and -not $useExecutable) {
+            throw "Потрібен Python 3.10–3.13; знайдено $($dependencyInfo.python)."
+        }
+    }
 }
 
 $configPath = Join-Path $targetRoot ".caseflow\config.json"
@@ -135,7 +147,7 @@ $googleClientId = if ($existingConfig -and $existingConfig.google) { [string]$ex
 $opacity = if ($existingConfig -and $existingConfig.ui -and $existingConfig.ui.panel_opacity) { [int]$existingConfig.ui.panel_opacity } else { 82 }
 $config = [ordered]@{
     case_number = $CaseNumber
-    python_path = $pythonPath
+    python_path = if ($pythonPath) { $pythonPath } else { "" }
     seven_zip_path = $resolvedSevenZip
     port = $Port
     google = [ordered]@{ client_id = $googleClientId }
@@ -145,7 +157,10 @@ $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $configPath -Encodi
 
 $existingWorkbook = Get-ChildItem -LiteralPath (Join-Path $targetRoot "03_РЕЄСТР") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $existingWorkbook) {
-    $template = Get-ChildItem -LiteralPath (Join-Path $sourceRoot "outputs\registry-legend-timeline-20260722") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $template = Get-ChildItem -LiteralPath (Join-Path $sourceRoot "03_РЕЄСТР") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $template) {
+        $template = Get-ChildItem -LiteralPath (Join-Path $sourceRoot "outputs\registry-legend-timeline-20260722") -Filter "*.xlsx" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
     if ($template) {
         $safeCase = ($CaseNumber -replace '[<>:"/\\|?*]', '_')
         Copy-Item -LiteralPath $template.FullName -Destination (Join-Path $targetRoot "03_РЕЄСТР\Реєстр_$safeCase.xlsx") -Force
@@ -173,17 +188,28 @@ foreach ($name in @("install_caseflow.ps1", "install_caseflow_wizard.ps1", "unin
 
 $mapSource = Join-Path $sourceRoot "legal-case-mind-map.html"
 if (Test-Path -LiteralPath $mapSource) {
+    Copy-CaseFlowFile $mapSource (Join-Path $targetRoot "legal-case-mind-map.html")
     Copy-CaseFlowFile $mapSource (Join-Path $targetRoot ".caseflow\app\static\legal-case-map.html")
 }
 
-$cmdContent = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0start_caseflow.ps1`"`r`n"
+$cmdContent = if ($useExecutable) {
+    "@echo off`r`n`"%~dp0CaseFlow.exe`" --root `"%~dp0`" --port $Port`r`n"
+} else {
+    "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0start_caseflow.ps1`"`r`n"
+}
 Set-Content -LiteralPath (Join-Path $targetRoot "Відкрити_CaseFlow.cmd") -Value $cmdContent -Encoding ASCII
-$mapCmdContent = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0start_caseflow.ps1`" -OpenMap`r`n"
+$mapCmdContent = if ($useExecutable) {
+    "@echo off`r`nstart `"`" `"%~dp0legal-case-mind-map.html`"`r`n"
+} else {
+    "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0start_caseflow.ps1`" -OpenMap`r`n"
+}
 Set-Content -LiteralPath (Join-Path $targetRoot "Відкрити_Доказову_Мапу.cmd") -Value $mapCmdContent -Encoding ASCII
 
-& $pythonPath -m py_compile (Join-Path $targetRoot ".caseflow\app\server.py") (Join-Path $targetRoot "scripts\caseflow_process.py") (Join-Path $targetRoot "scripts\anomaly_detector.py")
-if ($LASTEXITCODE -ne 0) {
-    throw "Smoke test Python-скриптів не пройдено. Інсталяцію не фіналізовано."
+if (-not $useExecutable) {
+    & $pythonPath -m py_compile (Join-Path $targetRoot ".caseflow\app\server.py") (Join-Path $targetRoot "scripts\caseflow_process.py") (Join-Path $targetRoot "scripts\anomaly_detector.py")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Smoke test Python-скриптів не пройдено. Інсталяцію не фіналізовано."
+    }
 }
 
 $installReport = [ordered]@{
@@ -197,6 +223,7 @@ $installReport = [ordered]@{
     python_version = $dependencyInfo.python
     openpyxl = $dependencyInfo.openpyxl
     pypdf = $dependencyInfo.pypdf
+    executable = if ($useExecutable) { $installedExecutable } else { $null }
     structure = $folders
 }
 $installReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetRoot ".caseflow\install.json") -Encoding UTF8
@@ -204,5 +231,9 @@ $installReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
 Write-Host "CaseFlow $caseflowVersion встановлено: $targetRoot" -ForegroundColor Green
 Write-Host "Запуск: $(Join-Path $targetRoot 'Відкрити_CaseFlow.cmd')"
 if ($Start) {
-    & (Join-Path $targetRoot "start_caseflow.ps1") -Port $Port
+    if ($useExecutable) {
+        Start-Process -FilePath $installedExecutable -ArgumentList @("--root", $targetRoot, "--port", "$Port")
+    } else {
+        & (Join-Path $targetRoot "start_caseflow.ps1") -Port $Port
+    }
 }
